@@ -1,4 +1,5 @@
 import { makeKv } from "../../src/lib/db/helpers/kvStore.js";
+import { runBackground } from "../../src/lib/background.js";
 
 const MAX_SIGNATURES = 2000;
 const MAX_PERSISTED_SIGNATURES = 10_000;
@@ -104,16 +105,16 @@ export function storeGeminiThoughtSignature(toolCallId, signature, sessionId = n
       expiresAt: now + MEMORY_TTL_MS,
     });
 
-    // Async persist to SQLite kv table without blocking
-    signatureKv.set(k, {
+    // Async persist to SQLite/D1 kv table without blocking (uses waitUntil on CF Workers)
+    runBackground(signatureKv.set(k, {
       signature,
       family,
       createdAt: now,
       expiresAt: now + PERSISTED_TTL_MS,
-    }).catch(() => {});
+    }));
   }
 
-  maybePrunePersisted().catch(() => {});
+  runBackground(maybePrunePersisted());
 }
 
 /**
@@ -156,7 +157,7 @@ export async function getGeminiThoughtSignature(toolCallId, sessionId = null, mo
     const row = await signatureKv.get(toolCallId);
     if (row && typeof row.signature === "string") {
       if (row.expiresAt && row.expiresAt <= Date.now()) {
-        signatureKv.remove(toolCallId).catch(() => {});
+        runBackground(signatureKv.remove(toolCallId));
         return null;
       }
       if (!isCompatible(row, family)) return null;

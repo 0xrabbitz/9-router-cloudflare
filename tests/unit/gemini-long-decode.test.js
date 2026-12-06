@@ -1,3 +1,7 @@
+// Gemini 4 long decode (CONTINUATION hops) for the Gemini API and Antigravity executors.
+// Wire shapes probed live: the Gemini API takes a top-level continuationToken and Antigravity
+// takes request.continuationToken (both TYPE_BYTES); Hydrogen on Antigravity accepts
+// maxOutputTokens up to 1,000,000.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchMock = vi.fn();
@@ -15,6 +19,7 @@ const jsonResponse = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status, headers: { "content-type": "application/json" },
 });
 
+// Split the SSE text into small chunks so event lines straddle read boundaries.
 const sseResponse = (events) => {
   const text = events.map((e) => `data: ${JSON.stringify(e)}\r\n\r\n`).join("");
   const bytes = new TextEncoder().encode(text);
@@ -101,6 +106,7 @@ describe("Gemini API (generateContent) long decode", () => {
         { candidates: [cand([{ text: "lo" }], { finishReason: "CONTINUATION", continuationToken: "tok1" })], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 } },
       ]))
       .mockResolvedValueOnce(sseResponse([
+        // Mid-hop checkpoint token: stripped, never triggers a hop.
         { candidates: [cand([{ text: " wor" }], { continuationToken: "checkpoint" })], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 1, totalTokenCount: 13 } },
         { candidates: [cand([{ text: "ld" }], { finishReason: "STOP" })], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 2, totalTokenCount: 14 } },
       ]));

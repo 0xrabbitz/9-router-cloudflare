@@ -1,3 +1,6 @@
+// A bare RESOURCE_EXHAUSTED from Antigravity (generic message, no details) is a refusal of the
+// request body, not a quota signal: it repeats for the same body every time, while real quota
+// errors carry reset info. It must not be retried, refresh quota, or lock the account's model.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fetchMock = vi.fn();
@@ -8,7 +11,9 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 const { AntigravityExecutor, isAntigravityPromptRejection, moveSystemInstructionToContents, ANTIGRAVITY_PROMPT_REJECTED_MESSAGE } = await import("../../open-sse/executors/antigravity.js");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.js");
 const { checkFallbackError } = await import("../../open-sse/services/accountFallback.js");
+const { resetAntigravity429GuardForTests } = await import("../../open-sse/services/antigravity429Guard.js");
 
+// Exact upstream body from the failing request log.
 const BARE = JSON.stringify({ error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED" } });
 const WITH_RETRY_INFO = JSON.stringify({ error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED",
   details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "3s" }] } });
@@ -17,6 +22,8 @@ const REAL_QUOTA = JSON.stringify({ error: { code: 429, message: "Individual quo
 
 const response = (status, body) => new Response(body, { status, headers: { "content-type": "application/json" } });
 
+// proxyAwareFetch's DNS-bypass path (the default for Antigravity's Google hosts) returns this shape:
+// no clone(), and text() drains the socket, so a second read gets nothing.
 const bypassResponse = (status, body) => {
   let drained = false;
   const res = {
@@ -30,7 +37,10 @@ const bypassResponse = (status, body) => {
   return res;
 };
 
-beforeEach(() => fetchMock.mockReset());
+beforeEach(() => {
+  fetchMock.mockReset();
+  resetAntigravity429GuardForTests();
+});
 
 describe("isAntigravityPromptRejection", () => {
   it("matches the bare RESOURCE_EXHAUSTED body", () => {
@@ -59,22 +69,10 @@ describe("Antigravity executor handling", () => {
     expect(await ag.computeRetryDelay(response(429, ""), 1)).toBe(2000);
   });
 
-  it("works cleanly on non-extensible native Web Response objects (workerd parity)", async () => {
-    const sealed = Object.preventExtensions(response(429, BARE));
-    fetchMock.mockResolvedValueOnce(sealed);
-    const { response: upstream } = await ag.execute({
-      model: "gemini-4-hydrogen",
-      body: { model: "gemini-4-hydrogen-high", request: { contents: [{ role: "user", parts: [{ text: "hi" }] }], generationConfig: {} } },
-      stream: true,
-      credentials: { accessToken: "t", projectId: "p", connectionId: "c" },
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect((await parseUpstreamError(upstream, ag)).statusCode).toBe(400);
-  });
-
   it("reports it as a request-scoped 400 with an explanation", async () => {
     const parsed = await parseUpstreamError(response(429, BARE), ag);
     expect(parsed).toMatchObject({ statusCode: 400, message: ANTIGRAVITY_PROMPT_REJECTED_MESSAGE });
+    // No text rule (quota/rate/capacity wording) may turn this back into an account lock.
     expect(checkFallbackError(parsed.statusCode, parsed.message, 0, "antigravity"))
       .toEqual({ shouldFallback: false, cooldownMs: 0, requestScoped: true });
   });
@@ -106,10 +104,14 @@ describe("Antigravity executor handling", () => {
       credentials: { accessToken: "t", projectId: "p", connectionId: "c" },
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The retry hook already read the body; the error parser must still see it.
     expect(await parseUpstreamError(upstream, ag)).toMatchObject({ statusCode: 400, message: ANTIGRAVITY_PROMPT_REJECTED_MESSAGE });
   });
 });
 
+// Google keeps adding fingerprints, so ANTIGRAVITY_PROMPT_REWRITES always trails it. Antigravity
+// only checks systemInstruction (the same text in a user turn passes, probed live), so a refused
+// prompt is retried once with its system text moved into the first user turn.
 describe("retry with the system prompt in the first user turn", () => {
   const ag = new AntigravityExecutor();
   const SYSTEM = "Follow the house rules.";
@@ -136,8 +138,8 @@ describe("retry with the system prompt in the first user turn", () => {
     const { response: upstream } = await run();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sentBody(0).request.systemInstruction.parts).toEqual([{ text: SYSTEM }]);
-    expect(sentBody(1).request.systemInstruction).toBeUndefined();
+    expect(sentBody(0).request.systemInstruction.parts).toContainEqual({ text: SYSTEM });
+    expect((sentBody(1).request.systemInstruction?.parts || []).map((p) => p.text)).not.toContain(SYSTEM);
     expect(sentBody(1).request.contents).toEqual([{ role: "user", parts: [{ text: SYSTEM }, { text: "hi" }] }]);
     expect(upstream.status).toBe(200);
   });
@@ -158,7 +160,7 @@ describe("retry with the system prompt in the first user turn", () => {
     const { response: upstream } = await run();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sentBody(1).request.systemInstruction).toBeUndefined();
+    expect((sentBody(1).request.systemInstruction?.parts || []).map((p) => p.text)).not.toContain(SYSTEM);
     expect(upstream.status).toBe(200);
   });
 
@@ -193,7 +195,7 @@ describe("retry with the system prompt in the first user turn", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(sentBody(2).request.continuationToken).toBe("tok1");
-    expect(sentBody(2).request.systemInstruction).toBeUndefined();
+    expect((sentBody(2).request.systemInstruction?.parts || []).map((p) => p.text)).not.toContain(SYSTEM);
     expect(sentBody(2).request.contents[0].parts[0]).toEqual({ text: SYSTEM });
   });
 });

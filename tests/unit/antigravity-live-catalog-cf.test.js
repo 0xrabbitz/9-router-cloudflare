@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANTIGRAVITY_IDE_VERSION } from "../../open-sse/providers/shared.js";
 
 const mocks = vi.hoisted(() => ({
   getProviderConnectionById: vi.fn(),
@@ -100,7 +101,7 @@ describe("Antigravity live catalog & Cloudflare Worker model ping", () => {
     expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
       Authorization: "Bearer fresh-tok",
       "X-Client-Name": "antigravity",
-      "X-Client-Version": "2.24.0",
+      "X-Client-Version": ANTIGRAVITY_IDE_VERSION,
     });
     expect(data.models).toEqual([
       {
@@ -110,6 +111,7 @@ describe("Antigravity live catalog & Cloudflare Worker model ping", () => {
         maxOutputTokens: 65536,
         isVL: true,
         isReasoning: true,
+        thinking_levels: ["low", "medium", "high", "xhigh"],
       },
     ]);
   });

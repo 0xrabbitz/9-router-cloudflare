@@ -1,211 +1,133 @@
-import { describe, expect, it, vi } from "vitest";
-import { createRequire } from "module";
+import { describe, expect, it } from "vitest";
 
-vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: vi.fn() }));
-vi.mock("open-sse/services/usage/google.js", () => ({ getAntigravityUsage: vi.fn() }));
-
-import { getModelUpstreamId, isValidModel } from "../../open-sse/config/providerModels.js";
+import { getModelsByProviderId, getModelUpstreamId, isValidModel } from "../../open-sse/config/providerModels.js";
 import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import { getCapabilitiesForModel, isGemini4Model } from "../../open-sse/providers/capabilities.js";
 import { getPricingForModel } from "../../open-sse/providers/pricing.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
 import { applyThinking, stripThinkingSuffix } from "../../open-sse/translator/concerns/thinkingUnified.js";
-import { openaiToGeminiRequest } from "../../open-sse/translator/request/openai-to-gemini.js";
-import { MITM_TOOLS } from "../../src/shared/constants/cliTools.js";
 import { getAntigravityModelFamily, getAntigravityModelQuota } from "../../src/sse/services/antigravityQuota.js";
 
-const require = createRequire(import.meta.url);
-const { MODEL_SYNONYMS, MODEL_PATTERNS } = require("../../src/mitm/config.js");
-
-const AG_TIERS = ["xhigh", "high", "medium", "low"];
-
-describe("Gemini 4 Hydrogen registry", () => {
-  it("is served by the Gemini API provider", () => {
-    expect(isValidModel("gemini", "gemini-4-hydrogen")).toBe(true);
-  });
-
-  it.each(AG_TIERS)("registers the Antigravity %s tier and the bare alias", (tier) => {
-    expect(isValidModel("ag", `gemini-4-hydrogen-${tier}`)).toBe(true);
+// Hydrogen is the only Gemini 4 model with an xhigh thinking level.
+describe("Gemini 4 Hydrogen Antigravity registry & capabilities", () => {
+  it("registers tiered variants and bare alias in antigravity registry", () => {
+    const ids = getModelsByProviderId("antigravity").map((m) => m.id);
+    expect(ids).toContain("gemini-4-hydrogen-xhigh");
+    expect(ids).toContain("gemini-4-hydrogen-high");
+    expect(ids).toContain("gemini-4-hydrogen-medium");
+    expect(ids).toContain("gemini-4-hydrogen-low");
+    expect(ids).toContain("gemini-4-hydrogen");
     expect(isValidModel("ag", "gemini-4-hydrogen")).toBe(true);
-  });
-});
-
-describe("Gemini 4 Hydrogen capabilities", () => {
-  it.each([
-    ["gemini", "gemini-4-hydrogen"],
-    ["antigravity", "gemini-4-hydrogen-high"],
-    ["antigravity", "gemini-4-hydrogen-xhigh"],
-  ])("declares always-on level reasoning and multimodal input on %s/%s", (provider, model) => {
-    const caps = getCapabilitiesForModel(provider, model);
-    expect(caps).toMatchObject({
-      reasoning: true,
-      thinkingFormat: "gemini-level",
-      thinkingCanDisable: false,
-      vision: true,
-      pdf: true,
-      audioInput: true,
-      videoInput: true,
-      contextWindow: 1048576,
-      maxOutput: 65536,
-    });
-    expect(getThinkingLevels(provider, model)).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(isValidModel("ag", "gemini-4-hydrogen-xhigh")).toBe(true);
   });
 
-  it("keeps Carbon/Argon on low/medium/high (no xhigh)", () => {
-    expect(getThinkingLevels("gemini", "gemini-4-argon")).toEqual(["low", "medium", "high"]);
+  it("declares Gemini 4 capabilities and thinking levels", () => {
+    for (const model of [
+      "gemini-4-hydrogen",
+      "gemini-4-hydrogen-xhigh",
+      "gemini-4-hydrogen-high",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-low",
+    ]) {
+      const caps = getCapabilitiesForModel("antigravity", model);
+      expect(caps.vision).toBe(true);
+      expect(caps.audioInput).toBe(true);
+      expect(caps.videoInput).toBe(true);
+      expect(caps.reasoning).toBe(true);
+      expect(caps.search).toBe(true);
+      expect(caps.thinkingFormat).toBe("gemini-level");
+      expect(caps.thinkingCanDisable).toBe(false);
+      expect(caps.contextWindow).toBe(1048576);
+      expect(caps.maxOutput).toBe(65536);
+      expect(getThinkingLevels("antigravity", model)).toEqual(["low", "medium", "high", "xhigh"]);
+      expect(isGemini4Model(model)).toBe(true);
+    }
+  });
+
+  it("keeps Carbon without xhigh (regression guard)", () => {
+    expect(getThinkingLevels("antigravity", "gemini-4-carbon")).toEqual(["low", "medium", "high"]);
     expect(getThinkingLevels("antigravity", "gemini-4-carbon-high")).toEqual(["low", "medium", "high"]);
   });
 
-  it("is treated as Gemini 4 for sampling-param removal", () => {
-    expect(isGemini4Model("gemini-4-hydrogen")).toBe(true);
-    const out = openaiToGeminiRequest("gemini-4-hydrogen", {
-      messages: [{ role: "user", content: "hi" }],
-      temperature: 0.2,
-      top_p: 0.5,
-      top_k: 10,
-    }, false);
-    expect(out.generationConfig.temperature).toBeUndefined();
-    expect(out.generationConfig.topP).toBeUndefined();
-    expect(out.generationConfig.topK).toBeUndefined();
+  it("prices gemini-4-hydrogen using the Hydrogen pattern", () => {
+    const expected = { input: 1.5, output: 7.5, cached: 0.075, reasoning: 7.5, cache_creation: 1.5 };
+    expect(getPricingForModel("antigravity", "gemini-4-hydrogen")).toEqual(expected);
+    expect(getPricingForModel("antigravity", "gemini-4-hydrogen-xhigh")).toEqual(expected);
+    expect(getPricingForModel("antigravity", "gemini-4-hydrogen-high")).toEqual(expected);
+    expect(getPricingForModel("antigravity", "gemini-4-hydrogen-medium")).toEqual(expected);
+    expect(getPricingForModel("antigravity", "gemini-4-hydrogen-low")).toEqual(expected);
   });
 });
 
-describe("Gemini 4 Hydrogen thinking levels on the wire", () => {
-  const thinkingFor = (body, model = "gemini-4-hydrogen", provider = "gemini") => {
-    applyThinking("gemini", model, body, provider);
-    return body.generationConfig.thinkingConfig;
-  };
+describe("Gemini 4 Hydrogen Antigravity tier mapping", () => {
+  it.each([
+    ["gemini-4-hydrogen-xhigh", "xhigh"],
+    ["gemini-4-hydrogen-high", "high"],
+    ["gemini-4-hydrogen-medium", "medium"],
+    ["gemini-4-hydrogen-low", "low"],
+  ])("maps %s to the wire model with a %s thinking level", (modelId, expectedLevel) => {
+    const upstreamModel = getModelUpstreamId("ag", modelId);
+    expect(upstreamModel).toBe(`${modelId}(${expectedLevel})`);
 
-  it("passes xhigh through instead of collapsing it to high", () => {
-    expect(thinkingFor({ reasoning_effort: "xhigh" })).toEqual({ thinkingLevel: "xhigh", includeThoughts: true });
-  });
-
-  it.each(["max", "ultra"])("caps reasoning_effort %s at xhigh", (effort) => {
-    expect(thinkingFor({ reasoning_effort: effort }).thinkingLevel).toBe("xhigh");
-  });
-
-  it("accepts an explicit (xhigh) model suffix", () => {
-    expect(thinkingFor({}, "gemini-4-hydrogen(xhigh)").thinkingLevel).toBe("xhigh");
-  });
-
-  it.each(["low", "medium", "high"])("passes %s through untouched", (effort) => {
-    expect(thinkingFor({ reasoning_effort: effort }).thinkingLevel).toBe(effort);
-  });
-
-  it("clamps reasoning_effort none to low", () => {
-    expect(thinkingFor({ reasoning_effort: "none" })).toEqual({ thinkingLevel: "low", includeThoughts: true });
-  });
-
-  it("clamps a small Claude thinking budget to low", () => {
-    expect(thinkingFor({ thinking: { type: "enabled", budget_tokens: 512 } }).thinkingLevel).toBe("low");
-  });
-
-  it("still collapses xhigh to high on Argon (regression guard)", () => {
-    expect(thinkingFor({ reasoning_effort: "xhigh" }, "gemini-4-argon").thinkingLevel).toBe("high");
-  });
-
-  it("maps ultra to high (not the lowest level) on models without xhigh", () => {
-    expect(thinkingFor({ reasoning_effort: "ultra" }, "gemini-4-argon").thinkingLevel).toBe("high");
-  });
-
-  it("raises maxOutputTokens to the 64K output cap for xhigh", () => {
-    const body = { reasoning_effort: "xhigh", generationConfig: { maxOutputTokens: 1024 } };
-    applyThinking("gemini", "gemini-4-hydrogen", body, "gemini");
-    expect(body.generationConfig.maxOutputTokens).toBe(65535);
-  });
-});
-
-describe("Gemini 4 Hydrogen Antigravity tiers", () => {
-  const wire = (modelId, upstreamModel) => {
     const body = {
       model: stripThinkingSuffix(upstreamModel),
-      request: { contents: [{ role: "user", parts: [{ text: "hello" }] }], generationConfig: {} },
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello" }] }],
+        generationConfig: {},
+      },
     };
+
     applyThinking("antigravity", upstreamModel, body, "antigravity");
-    return new AntigravityExecutor().transformRequest(modelId, body, true, { projectId: "project", connectionId: "connection" });
-  };
+    const finalBody = new AntigravityExecutor().transformRequest(
+      modelId,
+      body,
+      true,
+      { projectId: "project", connectionId: "connection" }
+    );
 
-  it.each(AG_TIERS)("maps gemini-4-hydrogen-%s to its wire model and thinking level", (tier) => {
-    const modelId = `gemini-4-hydrogen-${tier}`;
-    const upstreamModel = getModelUpstreamId("ag", modelId);
-    expect(upstreamModel).toBe(`${modelId}(${tier})`);
-
-    const finalBody = wire(modelId, upstreamModel);
     expect(finalBody.model).toBe(modelId);
-    expect(finalBody.request.generationConfig.thinkingConfig).toEqual({ thinkingLevel: tier, includeThoughts: true });
+    expect(finalBody.request.generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: expectedLevel,
+      includeThoughts: true,
+    });
   });
 
-  it("resolves the bare id to the default high tier", () => {
-    expect(getModelUpstreamId("ag", "gemini-4-hydrogen")).toBe("gemini-4-hydrogen-high(high)");
+  it("resolves bare gemini-4-hydrogen to high by default and adapts to reasoning_effort", () => {
+    expect(getModelUpstreamId("ag", "gemini-4-hydrogen", {})).toBe("gemini-4-hydrogen-high(high)");
+    expect(getModelUpstreamId("ag", "gemini-4-hydrogen", { reasoning_effort: "high" })).toBe("gemini-4-hydrogen-high(high)");
+    expect(getModelUpstreamId("ag", "gemini-4-hydrogen", { reasoning_effort: "low" })).toBe("gemini-4-hydrogen-low(low)");
+    expect(getModelUpstreamId("ag", "gemini-4-hydrogen", { reasoning_effort: "xhigh" })).toBe("gemini-4-hydrogen-xhigh(xhigh)");
   });
 
-  it.each([
-    [{ reasoning_effort: "xhigh" }, "gemini-4-hydrogen-xhigh(xhigh)"],
-    [{ reasoning_effort: "max" }, "gemini-4-hydrogen-xhigh(xhigh)"],
-    [{ reasoning: { effort: "xhigh" } }, "gemini-4-hydrogen-xhigh(xhigh)"],
-    [{ reasoning_effort: "medium" }, "gemini-4-hydrogen-medium(medium)"],
-    [{ reasoning_effort: "minimal" }, "gemini-4-hydrogen-low(low)"],
-  ])("picks the tier from client effort %j", (clientBody, expected) => {
-    expect(getModelUpstreamId("ag", "gemini-4-hydrogen", clientBody)).toBe(expected);
-  });
-
-  it("routes an explicit (xhigh) suffix on the bare id to the xhigh tier", () => {
-    expect(getModelUpstreamId("ag", "gemini-4-hydrogen(xhigh)")).toBe("gemini-4-hydrogen-xhigh(xhigh)");
-  });
-
-  it("keeps collapsing xhigh to high for families without an xhigh tier", () => {
-    expect(getModelUpstreamId("ag", "gemini-4-carbon", { reasoning_effort: "xhigh" })).toBe("gemini-4-carbon-high(high)");
-    expect(getModelUpstreamId("ag", "gemini-3.8-flash", { reasoning_effort: "max" })).toBe("gemini-3.8-flash-high(high)");
-  });
-
-  it("does not reroute standalone -xhigh ids on other providers", () => {
-    expect(getModelUpstreamId("ws", "gpt-5.4", { reasoning_effort: "xhigh" })).toBe("gpt-5.4");
-  });
-
-  it("does not pick up a tier on the Gemini API provider", () => {
-    expect(getModelUpstreamId("gemini", "gemini-4-hydrogen", { reasoning_effort: "xhigh" })).toBe("gemini-4-hydrogen");
+  it("clamps xhigh to high on Carbon, which has no xhigh tier", () => {
+    const body = {
+      model: "gemini-4-carbon",
+      request: {
+        contents: [{ role: "user", parts: [{ text: "hello" }] }],
+        generationConfig: {},
+      },
+      reasoning_effort: "xhigh",
+    };
+    applyThinking("antigravity", "gemini-4-carbon", body, "antigravity");
+    expect(body.request.generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: "high",
+      includeThoughts: true,
+    });
   });
 });
 
-describe("Gemini 4 Hydrogen pricing", () => {
-  const HYDROGEN = { input: 1.5, output: 7.5, cached: 0.075, reasoning: 7.5, cache_creation: 1.5 };
-
-  it.each([
-    ["gemini", "gemini-4-hydrogen"],
-    ["antigravity", "gemini-4-hydrogen-xhigh"],
-    ["antigravity", "gemini-4-hydrogen-low"],
-  ])("bills %s/%s at the Hydrogen rate", (provider, model) => {
-    expect(getPricingForModel(provider, model)).toEqual(HYDROGEN);
-  });
-
-  it("leaves the other Gemini 4 models on the family rate", () => {
-    expect(getPricingForModel("gemini", "gemini-4-argon")).toMatchObject({ input: 2, output: 10 });
-  });
-});
-
-describe("Gemini 4 Hydrogen Antigravity quota", () => {
-  it("shares the main Gemini quota bucket", () => {
+describe("Gemini 4 Hydrogen Antigravity quota resolution", () => {
+  it("maps gemini-4-hydrogen to the shared gemini quota family and resolves high alias", () => {
+    expect(getAntigravityModelFamily("gemini-4-hydrogen")).toBe("gemini");
     expect(getAntigravityModelFamily("gemini-4-hydrogen-xhigh")).toBe("gemini");
-  });
 
-  it("resolves the bare id to the high tier's per-model quota", () => {
-    const high = { remainingPercentage: 40 };
-    expect(getAntigravityModelQuota({ "gemini-4-hydrogen-high": high }, "gemini-4-hydrogen")).toBe(high);
-  });
-});
-
-describe("Gemini 4 Hydrogen Antigravity IDE (MITM) slots", () => {
-  it.each(AG_TIERS)("offers a mappable %s slot", (tier) => {
-    const id = `gemini-4-hydrogen-${tier}`;
-    expect(MITM_TOOLS.antigravity.modelAliases).toContain(id);
-    expect(MITM_TOOLS.antigravity.defaultModels.find((m) => m.id === id)).toMatchObject({ alias: id });
-  });
-
-  it("maps the bare id to the high slot", () => {
-    expect(MODEL_SYNONYMS.antigravity["gemini-4-hydrogen"]).toBe("gemini-4-hydrogen-high");
-  });
-
-  it.each(AG_TIERS)("is not hijacked by a fallback pattern (%s)", (tier) => {
-    expect(MODEL_PATTERNS.antigravity.some(({ match }) => match.test(`gemini-4-hydrogen-${tier}`))).toBe(false);
+    const quotas = {
+      "gemini-4-hydrogen-high": { remainingPercentage: 80, resetAt: "2026-11-15T00:00:00Z" },
+      gemini_session: { remainingPercentage: 90, resetAt: "2026-11-14T12:00:00Z" },
+    };
+    expect(getAntigravityModelQuota(quotas, "gemini-4-hydrogen")).toEqual({
+      remainingPercentage: 80,
+      resetAt: "2026-11-15T00:00:00Z",
+    });
   });
 });

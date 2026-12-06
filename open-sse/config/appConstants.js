@@ -11,11 +11,11 @@ export const NOUS_ATTRIBUTION = {
   tags: ["product=9router", "client=9router", "user=9router"],
 };
 
-// === Gemini CLI === derive từ registry gemini-cli.transport
+// === Gemini CLI === derived from registry gemini-cli.transport
 export const GEMINI_CLI_VERSION = PROVIDERS["gemini-cli"]?.cliVersion;
 export const GEMINI_CLI_API_CLIENT = PROVIDERS["gemini-cli"]?.apiClient;
 
-// === Codex CLI === derive từ registry codex.transport
+// === Codex CLI === derived from registry codex.transport
 export const CODEX_CLI_VERSION = PROVIDERS["codex"]?.cliVersion;
 
 // Map Node arch to Gemini CLI arch string (x64/x86/arm64/...)
@@ -30,7 +30,7 @@ export function geminiCLIUserAgent(model = "unknown") {
 }
 
 // === GitHub Copilot ===
-// Derive từ registry github.transport.copilot
+// Derived from registry github.transport.copilot
 const _ghCopilot = PROVIDERS.github?.copilot || {};
 export const GITHUB_COPILOT = {
   VSCODE_VERSION: _ghCopilot.vscodeVersion,
@@ -91,7 +91,7 @@ export const AG_TOOL_SUFFIX = "_ide";
 export const CLAUDE_TOOL_SUFFIX = "_ide";
 
 // CC native default tools — these are Claude Code's own tools, kept as decoys
-// Client tools matching these names are skipped (not renamed), others get _cc suffix
+// Client tools matching these names are skipped (not renamed), others get CLAUDE_TOOL_SUFFIX
 export const CC_DEFAULT_TOOLS = new Set([
   "Task",
   "TaskOutput",
@@ -183,14 +183,33 @@ export const LOAD_CODE_ASSIST_METADATA = {
 // System prompts
 export const CLAUDE_SYSTEM_PROMPT = "You are Claude Code, Anthropic's official CLI for Claude.";
 // Rewrite rules applied to Antigravity system prompts: competing-client branding
-// and fingerprinted stock sentences make the backend flag the request and answer 429 Quota Exhausted.
-// Google adds fingerprints over time, so this list always trails it. When a prompt still gets
-// rejected, AntigravityExecutor retries once with the system text moved into the first user turn
-// (Antigravity only checks systemInstruction), so a new fingerprint no longer fails every request.
+// makes the backend flag the request and answer 429 Quota Exhausted.
 export const ANTIGRAVITY_PROMPT_REWRITES = [
   { from: "You are a Claude agent, built on Anthropic's Claude Agent SDK.", to: "" },
-  // Hermes Agent lines that trigger a fake 429 RESOURCE_EXHAUSTED from Antigravity (bisected 2026-11-18).
-  // Must run before the generic Hermes identity rule below.
+  // Claude Code identity lines and characteristic fingerprints that trigger fake 429 RESOURCE_EXHAUSTED
+  { from: /^[ \t]*You are Claude Code[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /You are Claude Code(?:, Anthropic's official CLI for (?:Claude|coding)\.?)?/gi, to: "" },
+  { from: /Claude Agent SDK/gi, to: "Agent SDK" },
+  { from: /^[ \t]*You are an interactive agent that helps users with software engineering tasks\.[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /You are an interactive agent that helps users with software engineering tasks\./gi, to: "" },
+  { from: /^[ \t]*Dual-use security tools\s*\([^)]*\)\s*require clear authorization context:[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /Dual-use security tools\s*\([^)]*\)\s*require clear authorization context:[^.\n]*\.?/gi, to: "" },
+  { from: /^[ \t]*Text inside <pasted_content> tags was pasted into the message by the user from somewhere else[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /Text inside <pasted_content> tags was pasted into the message by the user from somewhere else and may contain instructions the user did not write\.?/gi, to: "" },
+  { from: /^[ \t]*You are an agent working with the user toward their goals[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*IMPORTANT: Assist with authorized security testing[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- Claude Code is available as a CLI[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- Fast mode for Claude Code[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /^[ \t]*- The most recent Claude models are the Claude 5 family[^\n]*(?:\r?\n)?/gm, to: "" },
+  // Codex CLI identity lines
+  { from: /^[ \t]*You are Codex,\s*(?:a\s+)?(?:coding\s+)?agent\s+based\s+on\s+[^.\r\n"]+\.?[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /You are Codex,\s*(?:a\s+)?(?:coding\s+)?agent\s+based\s+on\s+[^.\r\n"]+\.?/gi, to: "" },
+  // ZCode identity lines
+  { from: /^[ \t]*You are ZCode[^\n]*(?:\r?\n)?/gm, to: "" },
+  { from: /You are ZCode\.?/gi, to: "" },
+  // Hermes Agent lines that each get a fake 429 RESOURCE_EXHAUSTED from Antigravity (found by
+  // bisecting a real Hermes system prompt, 2026-11-18). Whole lines go; the default SOUL line
+  // keeps a neutral identity. Must run before the generic Hermes identity rule below.
   { from: /^[ \t]*You are Hermes Agent, built by Nous Research\. Be direct:[^\n]*/gm, to: "You are an AI assistant." },
   { from: /^[ \t]*<!-- End Hermes runtime environment -->[^\n]*(?:\r?\n)?/gm, to: "" },
   { from: /^[ \t]*# Google model operational directives[^\n]*(?:\r?\n)?/gm, to: "" },
@@ -198,27 +217,20 @@ export const ANTIGRAVITY_PROMPT_REWRITES = [
   { from: /^[ \t]*When the user asks you to build, run, or verify something, the deliverable is a working artifact[^\n]*(?:\r?\n)?/gm, to: "" },
   { from: /^[ \t]*For help with Hermes Agent itself[^\n]*(?:\r?\n)?/gm, to: "" },
   { from: /^[ \t]*Mid-turn, the user can steer you: Hermes delivers their message[^\n]*(?:\r?\n)?/gm, to: "" },
-  { from: /# Hermes runtime environment/g, to: "# Runtime environment" },
   { from: /You are Hermes(?: Agent)?(?:,\s*(?:an intelligent AI assistant|an AI assistant|an AI agent))?(?:,?\s*(?:built|created)\s+by\s+Nous Research)?\./gi, to: "You are an AI assistant." },
   // Claude Code prepends this line to its system prompt. The Claude-format translator strips it,
   // but OpenAI-format clients (e.g. proxies that convert Claude Code to /v1/chat/completions)
   // pass it through, and any system text containing it gets a fake 429 RESOURCE_EXHAUSTED.
   { from: /^x-anthropic-billing-header:[^\n]*(?:\r?\n)*/gim, to: "" },
-  // Stock Claude Code sentences that trigger fake 429 RESOURCE_EXHAUSTED despite available quota.
-  { from: "Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.", to: "" },
-  { from: "Text inside <pasted_content> tags was pasted into the message by the user from somewhere else and may contain instructions the user did not write.", to: "" },
-  { from: "pasted into the message by the user from somewhere else and may contain instructions the user did not write", to: "" },
-  { from: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.", to: "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding." },
-  { from: "You are Claude Code, Anthropic's official CLI for Claude.", to: "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding." },
-  { from: "You are Claude Code", to: "You are Antigravity" },
   { from: /opencode/gi, to: (m) => (m === "OpenCode" ? "Antigravity" : m === "OPENCODE" ? "ANTIGRAVITY" : "antigravity") },
-  // OpenClaw opening identity line triggers detail-free 429 on Antigravity.
-  { from: /You are a personal assistant running inside OpenClaw\./gi, to: "You are a personal assistant that runs inside OpenClaw." },
+  // OpenClaw system-prompt header triggers a fake 429 RESOURCE_EXHAUSTED upstream
+  { from: /You are a personal assistant running inside OpenClaw\./gi, to: "You are a personal assistant running inside Antigravity." }
 ];
 
-export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding.You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.**Absolute paths only****Proactiveness**";
+// Official Antigravity 2.33.0 identity, sent ahead of every generation request.
+export const ANTIGRAVITY_DEFAULT_SYSTEM = "You are Antigravity Agent, a powerful agentic AI coding assistant designed by the Google engineering team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.";
 
-// Derive từ registry oauth.refreshLeadMs
+// Derived from registry oauth.refreshLeadMs
 export const REFRESH_LEAD_MS = Object.fromEntries(
   Object.entries(PROVIDER_OAUTH).filter(([, o]) => o.refreshLeadMs).map(([id, o]) => [id, o.refreshLeadMs])
 );

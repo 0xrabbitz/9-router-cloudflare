@@ -173,4 +173,154 @@ describe("Cloudflare Worker runtime compatibility", () => {
     expect(execCalls[1]).toContain("CREATE INDEX IF NOT EXISTS");
     expect(runCalls).toContainEqual(expect.objectContaining({ args: [expectedSig] }));
   });
+
+  it("AntigravityExecutor reads bare 429 bodies without mutating frozen Web Response objects", async () => {
+    const bare429Body = JSON.stringify({
+      error: {
+        code: 429,
+        message: "Resource has been exhausted (e.g. check quota).",
+        status: "RESOURCE_EXHAUSTED",
+      },
+    });
+    const okBody = JSON.stringify({
+      response: { candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] },
+    });
+
+    const makeFrozenResponse = (body, status) => {
+      const res = new Response(body, {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+      return Object.freeze(res);
+    };
+
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls++;
+      return calls === 1 ? makeFrozenResponse(bare429Body, 429) : makeFrozenResponse(okBody, 200);
+    });
+
+    vi.resetModules();
+    delete globalThis.__9routerNativeFetch;
+    vi.stubGlobal("fetch", fetchMock);
+    globalThis.__D1_ADAPTER = { driver: "cloudflare-d1" };
+
+    const { AntigravityExecutor } = await import("../../open-sse/executors/antigravity.js");
+    const { resetAntigravity429GuardForTests } = await import("../../open-sse/services/antigravity429Guard.js");
+    resetAntigravity429GuardForTests();
+
+    const executor = new AntigravityExecutor();
+    const result = await executor.execute({
+      model: "gemini-4-hydrogen-high",
+      body: {
+        request: {
+          systemInstruction: { role: "user", parts: [{ text: "Custom strict system text" }] },
+          contents: [{ role: "user", parts: [{ text: "hi" }] }],
+          generationConfig: {},
+        },
+      },
+      stream: false,
+      credentials: { accessToken: "tok", projectId: "proj-cf-test", connectionId: "conn-frozen-429" },
+    });
+
+    expect(result.response.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it("aliasRepo.addCustomModel persists upstreamModelId asynchronously with D1 adapter", async () => {
+    const rows = new Map();
+    const fakeD1 = {
+      prepare(sql) {
+        return {
+          bind(...args) {
+            return {
+              first: async () => {
+                if (sql.includes("SELECT value FROM kv")) {
+                  const v = rows.get(args[0]);
+                  return v ? { value: v } : null;
+                }
+                return null;
+              },
+              run: async () => {
+                if (sql.includes("INSERT INTO kv")) rows.set(args[0], args[1]);
+                if (sql.includes("UPDATE kv")) rows.set(args[1], args[0]);
+                return { meta: { changes: 1 } };
+              },
+              all: async () => ({
+                results: [...rows.entries()].map(([key, value]) => ({ key, value })),
+              }),
+            };
+          },
+          all: async () => ({
+            results: [...rows.entries()].map(([key, value]) => ({ key, value })),
+          }),
+        };
+      },
+      exec: async () => {},
+    };
+
+    vi.resetModules();
+    globalThis.__D1_ADAPTER = createD1Adapter(fakeD1);
+    const { addCustomModel, getCustomModels } = await import("@/lib/db/repos/aliasRepo.js");
+    const added = await addCustomModel({
+      providerAlias: "cf",
+      id: "clef",
+      type: "systemone",
+      name: "Clef",
+      upstreamModelId: "@cf/custom/clef-v1",
+    });
+
+    expect(added).toBe(true);
+    const models = await getCustomModels();
+    expect(models).toContainEqual(expect.objectContaining({
+      providerAlias: "cf",
+      id: "clef",
+      type: "systemone",
+      upstreamModelId: "@cf/custom/clef-v1",
+    }));
+  });
+
+  it("storeGeminiThoughtSignature registers D1 persistence with ExecutionContext.waitUntil", async () => {
+    const waitUntilCalls = [];
+    const saved = [];
+    const fakeD1 = {
+      prepare() {
+        return {
+          bind(...args) {
+            return {
+              run: async () => {
+                saved.push(args);
+                return { meta: { changes: 1 } };
+              },
+              first: async () => null,
+              all: async () => ({ results: [] }),
+            };
+          },
+          all: async () => ({ results: [] }),
+        };
+      },
+      exec: async () => {},
+    };
+
+    vi.resetModules();
+    globalThis.__D1_ADAPTER = createD1Adapter(fakeD1);
+    const cfSymbol = Symbol.for("__cloudflare-context__");
+    globalThis[cfSymbol] = {
+      ctx: {
+        waitUntil(promise) {
+          waitUntilCalls.push(promise);
+        },
+      },
+    };
+
+    try {
+      const { storeGeminiThoughtSignature } = await import("../../open-sse/services/thoughtSignatureStore.js");
+      storeGeminiThoughtSignature("call_123", "sig_abc", "sess_1", "gemini-4-hydrogen-high");
+      expect(waitUntilCalls.length).toBeGreaterThanOrEqual(2);
+      await Promise.all(waitUntilCalls);
+      expect(saved.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      delete globalThis[cfSymbol];
+    }
+  });
 });

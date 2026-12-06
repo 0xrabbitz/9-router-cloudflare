@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { AntigravityExecutor } from "../../open-sse/executors/antigravity.js";
 import { openaiToAntigravityRequest } from "../../open-sse/translator/request/openai-to-gemini.js";
 
+// Each line below, verbatim from a Hermes Agent system prompt, made Antigravity answer
+// 429 RESOURCE_EXHAUSTED while the account had quota (bisected 2026-11-18).
 const TRIGGERS = [
   "<!-- End Hermes runtime environment -->",
   "# Google model operational directives",
@@ -42,6 +44,6 @@ describe("Antigravity strips Hermes lines that trigger a fake 429", () => {
 
   it("still rewrites the plain Hermes identity sentence", () => {
     const text = systemTextSentToAntigravity("You are Hermes Agent, built by Nous Research.");
-    expect(text).toBe("You are an AI assistant.");
+    expect(text).toContain("You are an AI assistant.");
   });
 });
